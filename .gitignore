@@ -1,0 +1,9 @@
+*.o
+*.a
+*.so
+hello
+multi
+extern_demo
+static_demo
+shared_demo
+dynamic_demo

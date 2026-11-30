@@ -1,0 +1,159 @@
+LAB-5: LINKER & LOADER - ANSWERS
+================================
+
+PART 1 - THEORY
+---------------
+
+1) What is the job of the Linker?
+
+The linker is a program (on Linux: "ld", usually called through gcc) that
+takes one or more object files (.o) produced by the compiler, plus any
+libraries, and combines them into a single executable file (or a library).
+
+Its main jobs are:
+
+  a) Symbol resolution:
+     Each object file has a symbol table listing the functions and global
+     variables it DEFINES and the ones it only USES (undefined/external
+     symbols). The linker matches every use of a symbol with exactly one
+     definition. Example: main.o calls add(), but add() is defined in
+     mathlib.o; the linker connects the two. If no definition is found you
+     get "undefined reference to ..."; if two are found you get
+     "multiple definition of ...".
+
+  b) Relocation:
+     The compiler does not know the final memory addresses of code and
+     data, so each object file starts at address 0. The linker merges the
+     same sections of all files together (.text with .text, .data with
+     .data, .bss with .bss), assigns final addresses to them, and patches
+     every instruction that refers to a symbol so it points at the right
+     address.
+
+  c) Linking libraries:
+     - Static linking: the needed code is copied from a static library
+       (.a archive) into the executable. The program then does not need
+       the library at run time.
+     - Dynamic linking: the linker only records that the executable needs
+       a shared library (.so) and leaves the symbols to be resolved when
+       the program is loaded or run.
+
+  d) Producing the output file in the correct format (ELF on Linux), with
+     an entry point (_start, which eventually calls main).
+
+
+2) What is the job of the Loader?
+
+The loader is the part of the operating system that takes an executable
+file from disk and puts it into memory so it can run. On Linux it starts
+when you type ./program (the exec() system call), and for dynamically
+linked programs the dynamic loader/linker ld-linux.so finishes the work.
+
+Its main jobs are:
+
+  a) Validation: reads the executable's header (ELF header) to check that
+     it is a valid program for this machine and has the right permissions.
+
+  b) Creating the address space: sets up memory for the new process and
+     reads how large the code, data and other segments are.
+
+  c) Loading / mapping: copies (maps) the code (.text) and data (.data)
+     segments from the file into memory, and reserves zero-filled memory
+     for uninitialized globals (.bss).
+
+  d) Setting up the stack: places the command-line arguments (argc, argv)
+     and environment variables on the stack.
+
+  e) Dynamic linking at load time: for programs that use shared libraries
+     the dynamic loader finds each needed .so (using rpath,
+     LD_LIBRARY_PATH, /etc/ld.so.cache, /lib, /usr/lib), maps it into
+     memory, and resolves the remaining symbols. It can also load
+     libraries later, while the program runs, when asked with dlopen().
+
+  f) Starting execution: initializes registers and jumps to the program's
+     entry point (_start), which calls main().
+
+In short: the LINKER builds the executable before the program runs; the
+LOADER puts that executable into memory and starts it.
+
+
+PART 2 - CODE EXPLANATION
+-------------------------
+
+Example 1 - hello.c
+  The simplest C program; it prints "Hello from Lab-5!". Even this program
+  needs the linker: printf() is not in our file, it is in the C standard
+  library (libc). The linker resolves printf, adds the startup code
+  (_start), and the loader loads libc.so when the program runs.
+
+Example 2 - main.c + mathlib.c + mathlib.h  ->  executable "multi"
+  mathlib.h  : header that DECLARES add(), subtract() and multiply().
+  mathlib.c  : DEFINES those three functions. It has no main().
+  main.c     : includes mathlib.h and calls the three functions, printing
+               the results for x = 12 and y = 4.
+  Each .c file is compiled separately with "gcc -c" into main.o and
+  mathlib.o. In main.o the three functions are undefined symbols. The
+  linker step "gcc main.o mathlib.o -o multi" resolves them, which is
+  exactly the linker's symbol resolution and relocation job.
+
+Example 3 - extern_main.c + globals.c  ->  executable "extern_demo"
+  globals.c     : defines a global variable "int counter = 0;" and a
+                  function increment() that adds 1 to it.
+  extern_main.c : declares "extern int counter;" (no memory is reserved
+                  here) and calls increment() 5 times, printing counter
+                  before (0) and after (5).
+  The linker makes both files refer to the same memory location for
+  counter. This shows that the linker resolves variables as well as
+  functions.
+
+Example 4 - static library  ->  libmathlib.a and "static_demo"
+  "ar rcs libmathlib.a mathlib.o" packs the object file into a static
+  library (an archive). Linking main.o with libmathlib.a copies the code
+  of add/subtract/multiply INTO the executable. static_demo does not need
+  libmathlib.a at run time; you could delete the .a and it still runs.
+
+Example 5 - shared library  ->  libmathlib.so and "shared_demo"
+  mathlib.c is compiled with -fPIC (position-independent code, so it can
+  be loaded at any address) and turned into a shared library with
+  "gcc -shared". shared_demo is linked against it, but the code is NOT
+  copied in; the executable only records that it needs libmathlib.so.
+  When shared_demo starts, the dynamic loader (ld-linux.so) finds the .so
+  (the -Wl,-rpath,'$ORIGIN' option tells it to look in the program's own
+  folder), maps it into memory and resolves the functions. You can see
+  this dependency with "ldd ./shared_demo".
+
+Example 6 - dynamic_load.c  ->  executable "dynamic_demo"
+  Shows run-time loading. The program is not linked against libmathlib.so
+  at all. While it is running it:
+    - dlopen("./libmathlib.so", RTLD_LAZY) asks the loader to load the
+      library into memory,
+    - dlsym(handle, "multiply") looks up the address of multiply,
+    - calls it (prints multiply(6, 7) = 42),
+    - dlclose(handle) unloads the library.
+  It is linked with -ldl (the dynamic loading library). This is how
+  plugins work in many programs.
+
+The Makefile
+  The Makefile automates building all the examples with the "make"
+  command. It defines variables (CC = gcc, CFLAGS = -Wall -Wextra
+  -std=c11) and a list of rules of the form:
+        target: dependencies
+        <TAB> command
+  make rebuilds a target only if one of its dependencies has changed.
+  Targets:
+    all          - default target; builds all 6 executables.
+    hello        - compiles hello.c directly to an executable.
+    main.o, mathlib.o
+                 - compile only (-c), no linking, to show separate
+                   compilation.
+    multi        - links main.o and mathlib.o together.
+    extern_demo  - compiles and links extern_main.c with globals.c.
+    libmathlib.a - builds the static library with ar.
+    static_demo  - links main.o with the static library.
+    mathlib_pic.o, libmathlib.so
+                 - build the shared library (-fPIC, -shared).
+    shared_demo  - links main.o against the shared library, with an rpath
+                   so the loader can find it.
+    dynamic_demo - builds the dlopen example, linked with -ldl.
+    run          - builds everything, then runs each program in order.
+    clean        - removes all object files, libraries and executables.
+  .PHONY marks all, run and clean as commands, not real files.
